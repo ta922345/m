@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>マイクラ風オンライン</title>
+<style>
+body{margin:0;overflow:hidden;background:#87ceeb;font-family:sans-serif;}
+
+#crosshair{
+position:fixed;left:50%;top:50%;
+transform:translate(-50%,-50%);
+color:white;font-size:22px;
+pointer-events:none;
+}
+
+#msg{
+position:fixed;top:10px;left:50%;
+transform:translateX(-50%);
+background:#0008;color:white;
+padding:6px 12px;border-radius:6px;
+}
+
+#players{
+position:fixed;top:10px;right:10px;
+background:#0008;color:white;
+padding:6px 10px;border-radius:6px;
+}
+
+/* 🔥 ホットバー */
+#hotbar{
+position:fixed;
+bottom:10px;
+left:50%;
+transform:translateX(-50%);
+display:flex;
+gap:6px;
+}
+
+.slot{
+width:50px;height:50px;
+border:3px solid #000a;
+background:#ffffff22;
+}
+
+.slot.selected{
+border:3px solid #ffff00;
+}
+</style>
+</head>
+<body>
+
+<div id="crosshair">+</div>
+<div id="msg">クリックして開始</div>
+<div id="players">Players: 1</div>
+
+<div id="hotbar"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160/build/three.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+
+<script>
+// ===== マルチ =====
+const socket = io();
+const otherPlayers = new Map();
+
+// ===== 設定 =====
+const MOVE_SPEED=2.2; // ←速度修正
+const GRAVITY=-9.8;
+const JUMP=5;
+const PLAYER_H=1.5;
+
+// ===== Three =====
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87ceeb);
+
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+const renderer=new THREE.WebGLRenderer();
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff,0.9));
+
+// ===== プレイヤー表示 =====
+function createPlayerMesh(){
+const geo=new THREE.BoxGeometry(0.6,1.8,0.6);
+const mat=new THREE.MeshLambertMaterial({color:0xff4444});
+const mesh=new THREE.Mesh(geo,mat);
+scene.add(mesh);
+return mesh;
+}
+
+socket.on("players",(players)=>{
+document.getElementById("players").textContent =
+"Players: " + Object.keys(players).length;
+
+for(const id in players){
+if(id===socket.id) continue;
+let p=otherPlayers.get(id);
+if(!p){
+p=createPlayerMesh();
+otherPlayers.set(id,p);
+}
+p.position.set(players[id].x,players[id].y-PLAYER_H,players[id].z);
+}
+});
+
+// ===== PointerLock =====
+let locked=false;
+document.body.addEventListener("click",()=>renderer.domElement.requestPointerLock());
+document.addEventListener("pointerlockchange",()=>{
+locked=document.pointerLockElement===renderer.domElement;
+document.getElementById("msg").style.display=locked?"none":"block";
+});
+
+// ===== 視点 =====
+let yaw=0,pitch=0;
+document.addEventListener("mousemove",e=>{
+if(!locked)return;
+yaw-=e.movementX*0.002;
+pitch-=e.movementY*0.002;
+pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,pitch));
+camera.rotation.order="YXZ";
+camera.rotation.y=yaw;
+camera.rotation.x=pitch;
+});
+
+// ===== 入力 =====
+const keys={};
+document.addEventListener("keydown",e=>{
+keys[e.code]=true;
+
+// 🔥 ホットバー切替
+if(e.code.startsWith("Digit")){
+const n=parseInt(e.code.replace("Digit",""))-1;
+if(n>=0 && n<5) selectSlot(n);
+}
+});
+document.addEventListener("keyup",e=>keys[e.code]=false);
+
+// ===== ホットバー =====
+const hotbar=document.getElementById("hotbar");
+let selectedSlot=0;
+
+for(let i=0;i<5;i++){
+const d=document.createElement("div");
+d.className="slot"+(i===0?" selected":"");
+hotbar.appendChild(d);
+}
+
+function selectSlot(i){
+selectedSlot=i;
+[...hotbar.children].forEach((s,idx)=>{
+s.classList.toggle("selected",idx===i);
+});
+}
+
+// ===== ブロック =====
+const boxGeo=new THREE.BoxGeometry(1,1,1);
+const mats={grass:0x4caf50,dirt:0x8b5a2b};
+function makeMat(c){return new THREE.MeshLambertMaterial({color:c});}
+
+const blocks=new Map(),meshes=[];
+function key(x,y,z){return `${x},${y},${z}`;}
+function hasBlock(x,y,z){
+return blocks.has(key(Math.floor(x),Math.floor(y),Math.floor(z)));
+}
+
+function addBlock(x,y,z,type){
+const k=key(x,y,z);
+if(blocks.has(k)) return;
+const mesh=new THREE.Mesh(boxGeo,makeMat(mats[type]||0xffffff));
+mesh.position.set(x+0.5,y+0.5,z+0.5);
+scene.add(mesh);
+blocks.set(k,{mesh,type});
+meshes.push(mesh);
+}
+
+// ===== 地面 =====
+for(let x=-10;x<10;x++)
+for(let z=-10;z<10;z++){
+addBlock(x,-1,z,"dirt");
+addBlock(x,0,z,"grass");
+}
+
+camera.position.set(0.5,3,0.5);
+
+// ===== パーティクル =====
+const particles=[];
+function spawnParticles(pos,color){
+for(let i=0;i<6;i++){
+const geo=new THREE.BoxGeometry(0.08,0.08,0.08);
+const mat=new THREE.MeshLambertMaterial({color});
+const m=new THREE.Mesh(geo,mat);
+m.position.copy(pos);
+scene.add(m);
+particles.push({
+mesh:m,
+vel:new THREE.Vector3(
+(Math.random()-0.5)*3,
+Math.random()*3,
+(Math.random()-0.5)*3
+),
+life:0.5
+});
+}
+}
+
+function updateParticles(dt){
+for(let i=particles.length-1;i>=0;i--){
+const p=particles[i];
+p.life-=dt;
+if(p.life<=0){
+scene.remove(p.mesh);
+particles.splice(i,1);
+continue;
+}
+p.mesh.position.addScaledVector(p.vel,dt);
+p.vel.y-=9*dt;
+}
+}
+
+// ===== Raycast =====
+const raycaster=new THREE.Raycaster();
+let breakTime=0;
+let targetBlock=null;
+const BREAK_TIME=1.2; // ←長くした
+
+document.addEventListener("mousedown",e=>{
+if(!locked||e.button!==0)return;
+raycaster.setFromCamera(new THREE.Vector2(0,0),camera);
+const hits=raycaster.intersectObjects(meshes);
+if(hits.length===0)return;
+targetBlock=hits[0].object;
+breakTime=0;
+});
+
+document.addEventListener("mouseup",()=>targetBlock=null);
+
+// ===== ループ =====
+let prev=performance.now();
+function animate(){
+requestAnimationFrame(animate);
+const now=performance.now();
+const dt=(now-prev)/1000;
+prev=now;
+
+// ===== 移動（逆転修正＋衝突） =====
+const forward=new THREE.Vector3(Math.sin(yaw),0,Math.cos(yaw));
+const right=new THREE.Vector3(-Math.cos(yaw),0,Math.sin(yaw));
+let move=new THREE.Vector3();
+
+if(keys["KeyW"]) move.add(forward);
+if(keys["KeyS"]) move.sub(forward);
+if(keys["KeyA"]) move.add(right);
+if(keys["KeyD"]) move.sub(right);
+
+if(move.length()>0){
+move.normalize().multiplyScalar(MOVE_SPEED*dt);
+
+const nextX=camera.position.x+move.x;
+const nextZ=camera.position.z+move.z;
+
+if(!hasBlock(nextX,camera.position.y-1,nextZ)){
+camera.position.x=nextX;
+camera.position.z=nextZ;
+}
+}
+
+// ===== 重力 =====
+camera.position.y+=GRAVITY*dt;
+if(camera.position.y<2) camera.position.y=2;
+
+// ===== 破壊 =====
+if(targetBlock){
+breakTime+=dt;
+if(breakTime>=BREAK_TIME){
+spawnParticles(targetBlock.position,targetBlock.material.color.getHex());
+socket.emit("breakBlock",{
+x:Math.floor(targetBlock.position.x),
+y:Math.floor(targetBlock.position.y),
+z:Math.floor(targetBlock.position.z)
+});
+scene.remove(targetBlock);
+targetBlock=null;
+}
+}
+
+// ===== 送信 =====
+socket.emit("move",camera.position);
+
+updateParticles(dt);
+renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>
